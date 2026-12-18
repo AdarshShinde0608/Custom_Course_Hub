@@ -25,6 +25,8 @@
     defaultSemesterPref: 'course_hub_default_semester_pref'
   };
 
+  const API_BASE = '/api'; // Vercel/Netlify serverless functions
+
   /**
    * Load the default semester preference from localStorage
    */
@@ -101,6 +103,43 @@
     try {
       localStorage.setItem(STORAGE_KEYS.coursesOverride, JSON.stringify(courses));
     } catch { /* ignore */ }
+  }
+
+  /**
+   * Fetch courses from GitHub via serverless function
+   */
+  async function fetchCoursesFromGitHub() {
+    try {
+      const res = await fetch(`${API_BASE}/get-courses`);
+      if (res.ok) {
+        const data = await res.json();
+        return data.courses || [];
+      }
+    } catch (e) {
+      console.warn('GitHub fetch failed, using local fallback', e);
+    }
+    return null;
+  }
+
+  /**
+   * Save courses to GitHub via serverless function
+   */
+  async function saveCoursesToGitHub(courses, commitMessage) {
+    try {
+      const res = await fetch(`${API_BASE}/save-courses`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ courses, commitMessage }),
+      });
+      if (res.ok) {
+        return await res.json();
+      }
+      const err = await res.json();
+      throw new Error(err.error || 'Failed to save');
+    } catch (e) {
+      console.error('GitHub save failed:', e);
+      throw e;
+    }
   }
 
   /**
@@ -214,30 +253,50 @@
   }
 
   /**
-   * Load courses: uses localStorage override if saved, otherwise fetches courses.json
+   * Load courses: tries GitHub sync first, then localStorage, then JSON file, then defaults
    */
   async function loadCourses() {
     let courses = [];
-    const savedOverride = loadSavedCoursesOverride();
 
-    if (savedOverride && Array.isArray(savedOverride)) {
-      courses = savedOverride;
-      console.log('Loaded courses from localStorage override');
+    // 1. Try fetching from GitHub (serverless function)
+    const ghCourses = await fetchCoursesFromGitHub();
+    if (ghCourses && ghCourses.length > 0) {
+      courses = ghCourses;
+      console.log('Loaded courses from GitHub via serverless function');
+      saveCoursesOverride(courses); // cache locally for offline
     } else {
-      try {
-        const res = await fetch(config.dataUrl);
-        if (res.ok) {
-          courses = await res.json();
-          console.log('Loaded courses from data/courses.json');
+      // 2. Fall back to localStorage override
+      const savedOverride = loadSavedCoursesOverride();
+      if (savedOverride && Array.isArray(savedOverride)) {
+        courses = savedOverride;
+        console.log('Loaded courses from localStorage override');
+      } else {
+        // 3. Fall back to data/courses.json
+        try {
+          const res = await fetch(config.dataUrl);
+          if (res.ok) {
+            courses = await res.json();
+            console.log('Loaded courses from data/courses.json');
+          }
+        } catch (e) {
+          console.warn('Fetch data/courses.json failed, falling back to config defaults', e);
         }
-      } catch (e) {
-        console.warn('Fetch data/courses.json failed, falling back to config defaults', e);
-      }
 
-      if (!courses.length) {
-        courses = [...config.defaultCourses];
-        console.log('Loaded courses from embedded default config');
+        // 4. Fall back to embedded defaults
+        if (!courses.length) {
+          courses = [...config.defaultCourses];
+          console.log('Loaded courses from embedded default config');
+        }
       }
+      // Save initial load to localStorage for offline
+      if (courses.length) saveCoursesOverride(courses);
+    }
+
+    // Apply favorites from localStorage on top
+    AppState.courses = applyFavorites(courses);
+    updateHeaderBadge(AppState.courses);
+    updateUI();
+    renderManageCoursesList();
       saveCoursesOverride(courses);
     }
 
@@ -480,6 +539,23 @@
           filters.setSemester('all');
           modal.closeModal('modal-manager');
           modal.showToast('Reset course Hub to factory defaults!');
+        }
+      });
+    }
+
+    const btnSyncGithub = document.getElementById('btn-sync-to-github');
+    if (btnSyncGithub) {
+      btnSyncGithub.addEventListener('click', async () => {
+        try {
+          btnSyncGithub.disabled = true;
+          btnSyncGithub.textContent = 'Syncing...';
+          await saveCoursesToGitHub(AppState.courses, `Update courses via Course Hub manager - ${new Date().toISOString()}`);
+          modal.showToast('Successfully synced courses to GitHub repository!');
+        } catch (err) {
+          alert('Sync failed: ' + err.message);
+        } finally {
+          btnSyncGithub.disabled = false;
+          btnSyncGithub.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 12 5 12 17 24"></polyline><line x1="23" y1="12" x2="17" y2="12"></line></svg> Sync to GitHub`;
         }
       });
     }
