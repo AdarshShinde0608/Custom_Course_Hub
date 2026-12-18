@@ -253,57 +253,44 @@
   }
 
   /**
-   * Load courses: tries localStorage first, then JSON, then GitHub (optional sync)
+   * Load courses: GitHub -> localStorage override -> courses.json -> embedded defaults
    */
   async function loadCourses() {
     let courses = [];
 
-    // 1. Try localStorage override first (fastest, works offline)
-    const savedOverride = loadSavedCoursesOverride();
-    if (savedOverride && Array.isArray(savedOverride) && savedOverride.length > 0) {
-      courses = savedOverride;
-      console.log('Loaded courses from localStorage override');
+    // 1. Try fetching from GitHub serverless function first (if configured)
+    const ghCourses = await fetchCoursesFromGitHub();
+    if (ghCourses && ghCourses.length > 0) {
+      courses = ghCourses;
+      console.log('Loaded courses from GitHub');
     } else {
-      // 2. Fall back to data/courses.json
-      try {
-        const res = await fetch(config.dataUrl);
-        if (res.ok) {
-          courses = await res.json();
-          console.log('Loaded courses from data/courses.json');
+      // 2. Try localStorage override (if valid and non-empty)
+      const savedOverride = loadSavedCoursesOverride();
+      if (savedOverride && Array.isArray(savedOverride) && savedOverride.length > 0) {
+        courses = savedOverride;
+        console.log('Loaded courses from localStorage override');
+      } else {
+        // 3. Fall back to data/courses.json
+        try {
+          const res = await fetch(config.dataUrl);
+          if (res.ok) {
+            courses = await res.json();
+            console.log('Loaded courses from data/courses.json');
+          }
+        } catch (e) {
+          console.warn('Fetch data/courses.json failed', e);
         }
-      } catch (e) {
-        console.warn('Fetch data/courses.json failed', e);
       }
-
-      // 3. Fall back to embedded defaults
-      if (!courses.length) {
-        courses = [...config.defaultCourses];
-        console.log('Loaded courses from embedded default config');
-      }
-
-      // Save to localStorage for next time
-      if (courses.length) saveCoursesOverride(courses);
     }
 
-    // 4. Try syncing from GitHub in background (non-blocking)
-    fetchCoursesFromGitHub().then(ghCourses => {
-      if (ghCourses && ghCourses.length > 0 && JSON.stringify(ghCourses) !== JSON.stringify(courses)) {
-        console.log('Background sync: GitHub has newer courses, updating...');
-        AppState.courses = applyFavorites(ghCourses);
-        saveCoursesOverride(ghCourses);
-        updateHeaderBadge(AppState.courses);
-        updateUI();
-        renderManageCoursesList();
-      }
-    }).catch(e => console.warn('Background GitHub sync skipped:', e));
-
-    // Apply favorites from localStorage on top
-    AppState.courses = applyFavorites(courses);
-    updateHeaderBadge(AppState.courses);
-    updateUI();
-    renderManageCoursesList();
-      saveCoursesOverride(courses);
+    // 4. Ultimate fallback to embedded defaults if still empty
+    if (!courses || courses.length === 0) {
+      courses = [...config.defaultCourses];
+      console.log('Loaded courses from embedded default config');
     }
+
+    // Save active courses to localStorage
+    saveCoursesOverride(courses);
 
     AppState.courses = applyFavorites(courses);
     updateHeaderBadge(AppState.courses);
