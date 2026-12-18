@@ -15,3 +15,5 @@ scratch/
 dist/
 build/
 .cache/
+
+courses.md

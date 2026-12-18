@@ -20,9 +20,28 @@
 
   const STORAGE_KEYS = {
     favorites: 'course_hub_favorites',
-    customCourses: 'course_hub_custom_courses',
-    selectedSemester: 'course_hub_selected_semester'
+    coursesOverride: 'course_hub_courses_override',
+    selectedSemester: 'course_hub_selected_semester',
+    defaultSemesterPref: 'course_hub_default_semester_pref'
   };
+
+  /**
+   * Load the default semester preference from localStorage
+   */
+  function loadDefaultSemesterPref() {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.defaultSemesterPref) || 'all';
+    } catch {
+      return 'all';
+    }
+  }
+
+  /**
+   * Save the default semester preference to localStorage
+   */
+  function saveDefaultSemesterPref(semester) {
+    localStorage.setItem(STORAGE_KEYS.defaultSemesterPref, semester || 'all');
+  }
 
   /**
    * Load the last selected semester from localStorage
@@ -30,9 +49,9 @@
   function loadSelectedSemester() {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.selectedSemester);
-      return saved || 'all';
+      return saved || loadDefaultSemesterPref();
     } catch {
-      return 'all';
+      return loadDefaultSemesterPref();
     }
   }
 
@@ -64,14 +83,24 @@
   }
 
   /**
-   * Load user-added courses from localStorage
+   * Load saved courses override from localStorage (persists all adds & removes)
    */
-  function loadCustomCourses() {
+  function loadSavedCoursesOverride() {
     try {
-      return JSON.parse(localStorage.getItem(STORAGE_KEYS.customCourses) || '[]');
+      const saved = localStorage.getItem(STORAGE_KEYS.coursesOverride);
+      return saved ? JSON.parse(saved) : null;
     } catch {
-      return [];
+      return null;
     }
+  }
+
+  /**
+   * Save courses override to localStorage
+   */
+  function saveCoursesOverride(courses) {
+    try {
+      localStorage.setItem(STORAGE_KEYS.coursesOverride, JSON.stringify(courses));
+    } catch { /* ignore */ }
   }
 
   /**
@@ -86,18 +115,44 @@
   }
 
   /**
-   * Merge base courses with custom local courses (dedupe by id)
+   * Render manage courses list inside manager modal
    */
-  function mergeCourses(baseCourses, customCourses) {
-    const merged = [...baseCourses];
-    const ids = new Set(baseCourses.map(c => c.id));
-    customCourses.forEach(course => {
-      if (!ids.has(course.id)) {
-        merged.push(course);
-        ids.add(course.id);
-      }
-    });
-    return merged;
+  function renderManageCoursesList() {
+    const listEl = document.getElementById('manage-courses-list');
+    if (!listEl) return;
+
+    if (!AppState.courses.length) {
+      listEl.innerHTML = `<p style="font-size: 0.85rem; color: var(--text-secondary); text-align: center; padding: 1rem;">No courses available.</p>`;
+      return;
+    }
+
+    listEl.innerHTML = AppState.courses.map(course => `
+      <div style="display: flex; align-items: center; justify-content: space-between; padding: 0.5rem 0.75rem; background: var(--surface-card); border: 1px solid var(--border-subtle); border-radius: 8px;">
+        <div style="display: flex; flex-direction: column; overflow: hidden; margin-right: 0.5rem;">
+          <span style="font-size: 0.8rem; font-weight: 700; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${course.code} - ${course.title}</span>
+          <span style="font-size: 0.75rem; color: var(--text-secondary);">${course.semester} • ${course.type}</span>
+        </div>
+        <button class="btn-secondary" data-action="delete-course" data-id="${course.id}" style="padding: 0.3rem 0.6rem; font-size: 0.75rem; color: var(--theme-rose-primary); border-color: var(--border-subtle); flex-shrink: 0;" title="Delete course">
+          Delete
+        </button>
+      </div>
+    `).join('');
+  }
+
+  /**
+   * Delete a course and persist state
+   */
+  function deleteCourse(courseId) {
+    const course = AppState.courses.find(c => c.id === courseId);
+    if (!course) return;
+    if (!confirm(`Are you sure you want to delete "${course.title}"?`)) return;
+
+    AppState.courses = AppState.courses.filter(c => c.id !== courseId);
+    saveCoursesOverride(AppState.courses);
+    updateHeaderBadge(AppState.courses);
+    updateUI();
+    renderManageCoursesList();
+    modal.showToast(`Deleted course "${course.title}"`);
   }
 
   /**
@@ -159,46 +214,37 @@
   }
 
   /**
-   * Load courses: always fetch JSON, overlay favorites & custom courses
+   * Load courses: uses localStorage override if saved, otherwise fetches courses.json
    */
   async function loadCourses() {
-    let baseCourses = [];
+    let courses = [];
+    const savedOverride = loadSavedCoursesOverride();
 
-    try {
-      const res = await fetch(config.dataUrl);
-      if (res.ok) {
-        baseCourses = await res.json();
-        console.log('Loaded courses from data/courses.json');
-      }
-    } catch (e) {
-      console.warn('Fetch data/courses.json failed, falling back to config defaults', e);
-    }
-
-    if (!baseCourses.length) {
-      baseCourses = [...config.defaultCourses];
-      console.log('Loaded courses from embedded default config');
-    }
-
-    // Migrate legacy full-list localStorage override to favorites-only storage
-    const legacyRaw = localStorage.getItem(STORAGE_KEYS.customCourses);
-    if (legacyRaw && !localStorage.getItem(STORAGE_KEYS.favorites)) {
+    if (savedOverride && Array.isArray(savedOverride)) {
+      courses = savedOverride;
+      console.log('Loaded courses from localStorage override');
+    } else {
       try {
-        const legacyCourses = JSON.parse(legacyRaw);
-        if (Array.isArray(legacyCourses) && legacyCourses.length > 0 && legacyCourses[0].title) {
-          const favorites = {};
-          legacyCourses.forEach(c => {
-            if (c.isFavorite) favorites[c.id] = true;
-          });
-          localStorage.setItem(STORAGE_KEYS.favorites, JSON.stringify(favorites));
-          localStorage.removeItem(STORAGE_KEYS.customCourses);
+        const res = await fetch(config.dataUrl);
+        if (res.ok) {
+          courses = await res.json();
+          console.log('Loaded courses from data/courses.json');
         }
-      } catch { /* ignore */ }
+      } catch (e) {
+        console.warn('Fetch data/courses.json failed, falling back to config defaults', e);
+      }
+
+      if (!courses.length) {
+        courses = [...config.defaultCourses];
+        console.log('Loaded courses from embedded default config');
+      }
+      saveCoursesOverride(courses);
     }
 
-    const customCourses = loadCustomCourses();
-    AppState.courses = applyFavorites(mergeCourses(baseCourses, customCourses));
+    AppState.courses = applyFavorites(courses);
     updateHeaderBadge(AppState.courses);
     updateUI();
+    renderManageCoursesList();
   }
 
   /**
@@ -285,7 +331,34 @@
       });
     });
 
-    // Semester dropdown / filter
+    // Default Semester Preference setting dropdown
+    const settingDefaultSem = document.getElementById('setting-default-sem');
+    if (settingDefaultSem) {
+      settingDefaultSem.value = loadDefaultSemesterPref();
+      settingDefaultSem.addEventListener('change', (e) => {
+        const pref = e.target.value;
+        saveDefaultSemesterPref(pref);
+        if (semFilter) {
+          semFilter.value = pref;
+          filters.setSemester(pref);
+          saveSelectedSemester(pref);
+          updateUI();
+        }
+        modal.showToast(`Default semester set to ${pref === 'all' ? 'All Semesters' : pref}!`);
+      });
+    }
+
+    // Manage courses list delete button delegation
+    const manageListEl = document.getElementById('manage-courses-list');
+    if (manageListEl) {
+      manageListEl.addEventListener('click', (e) => {
+        const delBtn = e.target.closest('[data-action="delete-course"]');
+        if (delBtn) {
+          const courseId = delBtn.getAttribute('data-id');
+          deleteCourse(courseId);
+        }
+      });
+    }
     const semFilter = document.getElementById('select-semester');
     if (semFilter) {
       semFilter.addEventListener('change', (e) => {
@@ -394,12 +467,19 @@
     const btnResetCourses = document.getElementById('btn-reset-default-courses');
     if (btnResetCourses) {
       btnResetCourses.addEventListener('click', () => {
-        if (confirm('Reset all course data back to factory defaults?')) {
+        if (confirm('Reset all course data, deletions, and preferences back to factory defaults?')) {
           localStorage.removeItem(STORAGE_KEYS.favorites);
-          localStorage.removeItem(STORAGE_KEYS.customCourses);
+          localStorage.removeItem(STORAGE_KEYS.coursesOverride);
+          localStorage.removeItem(STORAGE_KEYS.defaultSemesterPref);
+          localStorage.removeItem(STORAGE_KEYS.selectedSemester);
           loadCourses();
+          const settingSem = document.getElementById('setting-default-sem');
+          if (settingSem) settingSem.value = 'all';
+          const semFilter = document.getElementById('select-semester');
+          if (semFilter) semFilter.value = 'all';
+          filters.setSemester('all');
           modal.closeModal('modal-manager');
-          modal.showToast('Reset courses to factory defaults!');
+          modal.showToast('Reset course Hub to factory defaults!');
         }
       });
     }
@@ -459,11 +539,10 @@
         };
 
         AppState.courses.unshift(newCourse);
-        const customCourses = loadCustomCourses();
-        customCourses.unshift(newCourse);
-        localStorage.setItem(STORAGE_KEYS.customCourses, JSON.stringify(customCourses));
+        saveCoursesOverride(AppState.courses);
         updateHeaderBadge(AppState.courses);
         updateUI();
+        renderManageCoursesList();
         addCourseForm.reset();
         modal.closeModal('modal-manager');
         modal.showToast(`Added course "${title}"!`);
@@ -531,7 +610,8 @@
       filters.setSearchQuery(params.search);
     }
 
-    const selectedSemester = params.semester || loadSelectedSemester();
+    const defaultSemPref = loadDefaultSemesterPref();
+    const selectedSemester = params.semester || (localStorage.getItem(STORAGE_KEYS.selectedSemester) || defaultSemPref);
     const semFilter = document.getElementById('select-semester');
     if (semFilter) semFilter.value = selectedSemester;
     filters.setSemester(selectedSemester);
