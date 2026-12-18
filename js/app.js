@@ -253,37 +253,30 @@
   }
 
   /**
-   * Load courses: GitHub -> localStorage override -> courses.json -> embedded defaults
+   * Load courses: localStorage override -> courses.json -> embedded defaults (instant & reliable)
    */
   async function loadCourses() {
     let courses = [];
 
-    // 1. Try fetching from GitHub serverless function first (if configured)
-    const ghCourses = await fetchCoursesFromGitHub();
-    if (ghCourses && ghCourses.length > 0) {
-      courses = ghCourses;
-      console.log('Loaded courses from GitHub');
+    // 1. Try localStorage override first (if valid and non-empty)
+    const savedOverride = loadSavedCoursesOverride();
+    if (savedOverride && Array.isArray(savedOverride) && savedOverride.length > 0) {
+      courses = savedOverride;
+      console.log('Loaded courses from localStorage override');
     } else {
-      // 2. Try localStorage override (if valid and non-empty)
-      const savedOverride = loadSavedCoursesOverride();
-      if (savedOverride && Array.isArray(savedOverride) && savedOverride.length > 0) {
-        courses = savedOverride;
-        console.log('Loaded courses from localStorage override');
-      } else {
-        // 3. Fall back to data/courses.json
-        try {
-          const res = await fetch(config.dataUrl);
-          if (res.ok) {
-            courses = await res.json();
-            console.log('Loaded courses from data/courses.json');
-          }
-        } catch (e) {
-          console.warn('Fetch data/courses.json failed', e);
+      // 2. Fall back to data/courses.json
+      try {
+        const res = await fetch(config.dataUrl);
+        if (res.ok) {
+          courses = await res.json();
+          console.log('Loaded courses from data/courses.json');
         }
+      } catch (e) {
+        console.warn('Fetch data/courses.json failed', e);
       }
     }
 
-    // 4. Ultimate fallback to embedded defaults if still empty
+    // 3. Ultimate fallback to embedded defaults if still empty
     if (!courses || courses.length === 0) {
       courses = [...config.defaultCourses];
       console.log('Loaded courses from embedded default config');
