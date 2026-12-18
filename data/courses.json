@@ -1,5 +1,26 @@
 [
   {
+    "id": "course-1797619151686",
+    "code": "2304391L",
+    "title": "Major Project - I",
+    "semester": "SEM-V",
+    "academicYear": "2025-26",
+    "type": "Project",
+    "theme": "emerald",
+    "icon": "code",
+    "instructor": "Dept. of Computer Engineering",
+    "description": "Course for Major Project - I (SEM-V)",
+    "links": [
+      {
+        "name": "Theory",
+        "url": "https://moodle.mitaoe.ac.in/course/view.php?id=6883",
+        "badge": "Lecture",
+        "type": "theory"
+      }
+    ],
+    "isFavorite": false
+  },
+  {
     "id": "dbms-a",
     "code": "ET2101",
     "title": "Database Management System-A",
